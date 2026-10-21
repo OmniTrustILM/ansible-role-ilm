@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+#
+# The values of the chart are left alone - they bring the connector and the
+# bundled SoftHSM sidecar, which is the testing setup. Only what the appliance
+# knows better than the chart is set here; vendor sidecars and everything else
+# belong into /home/{{ appliance_user }}/pkcs11-values.custom.yaml.
+---
+{% if docker.username is defined and docker.password is defined %}
+# The images come from ilm-private, so the pod needs the registry secret. The
+# chart takes plain secret names here, not the name/value maps of the ilm
+# chart.
+imagePullSecrets:
+  - "{{ docker.secret }}"
+{% endif %}

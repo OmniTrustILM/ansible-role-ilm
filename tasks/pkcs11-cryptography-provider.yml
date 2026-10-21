@@ -1,0 +1,43 @@
+---
+# The PKCS#11 cryptography provider is not a part of the ilm chart, it has a
+# chart and a version of its own, so it is installed as a second release into
+# the same namespace, the way the CBOM repository is.
+#
+# The chart runs one pod: the connector and one proxy sidecar per HSM. Its
+# defaults bring only the bundled SoftHSM sidecar, which keeps its test tokens
+# in an emptyDir - nothing of it has to survive, real keys live on the HSMs
+# the vendor sidecars talk to. Those sidecars, and anything else of the chart,
+# are configured through the custom values file below.
+- name: Copy values.yaml file of the pkcs11 cryptography provider
+  ansible.builtin.template:
+    src: pkcs11-values.local.yaml.j2
+    dest: /root/install/pkcs11-values.local.yaml
+    mode: "0664"
+  tags:
+    - ilm_pkcs11
+    - ilm_pkcs11_values
+
+# Vendor HSMs need values of their own - the sidecar image that was finalized
+# with the vendor's library, the trust material, the config profiles. They are
+# the operator's to write, like values.custom.yaml of the main release.
+- name: Check for custom pkcs11-values.custom.yaml
+  ansible.builtin.stat:
+    path: /home/{{ appliance_user }}/pkcs11-values.custom.yaml
+  register: pkcs11_custom_file
+  tags:
+    - ilm_pkcs11
+
+- name: Install the pkcs11 cryptography provider
+  kubernetes.core.helm:
+    timeout: 10m
+    release_namespace: "{{ app_namespace }}"
+    release_name: "{{ ilm_pkcs11_release_name }}"
+    chart_ref: "oci://{{ docker.server }}/ilm-helm/pkcs11-cryptography-provider"
+    chart_version: "{{ ilm_pkcs11_cryptography_provider_version }}"
+    wait: true
+    values_files:
+      - /root/install/pkcs11-values.local.yaml
+      - "{{ pkcs11_custom_file.stat.path | default('/dev/null') }}"
+  when: not ansible_check_mode
+  tags:
+    - ilm_pkcs11

@@ -19,15 +19,15 @@ A Linux system with access to the Internet and configured Kubernetes cluster wit
 | `ilm_smtp_check` | `true` |
 | `ilm_smtp_check_timeout` | `10` |
 | `ilm_ingress_class` | `traefik` |
-| `ilm_traefik_plugin_name` | `certheaderencode` |
-| `ilm_traefik_plugin_module` | `github.com/OmniTrustILM/ansible-role-ilm/certheaderencode` |
 | `ilm_cbom_release_name` | `cbom-repository` |
-| `ilm_cbom_repository_version` | `1.1.0` |
+| `ilm_cbom_repository_version` | `1.2.0` |
 | `ilm_cbom_data_dir` | `/var/lib/ilm/cbom-repo` |
 | `ilm_cbom_data_owner` | `1000`, the uid minio runs as |
 | `ilm_cbom_storage_size` | `10Gi` |
 | `ilm_cbom_bucket` | `cbom-repo` |
 | `ilm_cbom_console` | `false` |
+| `ilm_pkcs11_release_name` | `pkcs11-cryptography-provider` |
+| `ilm_pkcs11_cryptography_provider_version` | `1.0.0` |
 
 ## Components
 
@@ -88,7 +88,7 @@ spring:
 so it contacts the mail server and authenticates while its context comes up,
 and `SMTP_HOST` has no default. Settings that are missing or wrong therefore do
 not degrade a feature, they kill the container: the pod ends in
-`CrashLoopBackOff` and the `Install` task sits out its 20 minute timeout before
+`CrashLoopBackOff` and the `Install` task sits out its 45 minute timeout before
 reporting something that never mentions mail.
 
 The role does that exchange first, out of the `smtp_*` variables of
@@ -164,48 +164,60 @@ kubectl delete pvc/cbom-repository-data pv/cbom-repository-data -n ilm
 rm -rf /var/lib/ilm/cbom-repo
 ```
 
+## PKCS#11 cryptography provider
+
+`pkcs11CryptographyProvider` is the second component with a chart of its own,
+installed as another release into the namespace, see
+[tasks/pkcs11-cryptography-provider.yml](tasks/pkcs11-cryptography-provider.yml).
+Its images come from `ilm-private`, so it needs the registry credentials of
+`docker.yml` like the other private components.
+
+The chart runs one pod: the connector, and one proxy sidecar per HSM. Its
+defaults bring only the bundled SoftHSM sidecar, good for trying the feature
+out - its test tokens live in an emptyDir and go with the pod, real keys live
+on the HSMs. The sidecars for Utimaco, Securosys and Entrust nShield need
+images finalized with the vendor's own library plus trust material, which is
+the operator's to configure: write them into
+`/home/ilm/pkcs11-values.custom.yaml`, which is handed to helm after the
+values of the role, and see the chart's README and `examples/vendors.yaml`
+for what goes in there.
+
+Unlike the components of the ilm chart, this connector is not registered with
+the platform by the install. After the release is up, register its URL
+
+```
+http://pkcs11-cryptography-provider.ilm.svc.cluster.local:8080
+```
+
+in the web interface as a Cryptography Provider - on the **v2** tab, it is a
+Connector NG. `helm test pkcs11-cryptography-provider -n ilm` checks that
+every configured profile reaches its HSM.
+
 ## Client certificate login
 
 The chart is written for ingress-nginx: it annotates its Ingress with
-`nginx.ingress.kubernetes.io/auth-tls-*` and core expects the client
-certificate in the header the way ingress-nginx writes it with
-`$ssl_client_escaped_cert`, which is a percent-encoded PEM. RKE2 deploys
-Traefik instead since v1.36, so with `ilm_ingress_class: traefik` the role
-configures the same thing the Traefik way, in `tasks/traefik.yml`:
+`nginx.ingress.kubernetes.io/auth-tls-*`. RKE2 deploys Traefik instead since
+v1.36, so with `ilm_ingress_class: traefik` the role configures the same thing
+the Traefik way, in `tasks/traefik.yml`:
 
 - a `TLSOption` that asks for a client certificate and verifies it against
   the `trusted-certificates` secret of the chart, `VerifyClientCertIfGiven`
   so that password login stays reachable,
 - a `passTLSClientCert` middleware that writes the certificate into
-  `X-Forwarded-Tls-Client-Cert`,
-- a middleware of the `certheaderencode` plugin from
-  [files/certheaderencode](files/certheaderencode), which percent-encodes that
-  header.
+  `X-Forwarded-Tls-Client-Cert`.
 
-The plugin is needed because core URL-decodes the header before it decodes the
-base64, while Traefik sends plain base64. Every `+` of the base64 arrives as a
-space and authentication fails with `Invalid certificate header: Illegal
-base64 character 20`. Traefik has no option to encode the value, so the plugin
-is loaded as a local plugin through a `HelmChartConfig` for `rke2-traefik`,
-with its source inline - no image and no download at cluster start.
-
-Plugins of the traefik catalogue are fetched from GitHub every time traefik
-starts, and a failed fetch only disables the plugin, which would break
-certificate login without saying so. A plugin of the catalogue would have to
-be vendored here to avoid that, and then it is third party Go source in the
-package for what is one call to `url.QueryEscape`.
-
-A generic header rewriter, e.g.
-[bitrvmpd/traefik-plugin-rewrite-headers](https://github.com/bitrvmpd/traefik-plugin-rewrite-headers),
-can do the same with a rewrite of `\+` to `%2B` - that is enough because `/`
-and `=` survive URL-decoding and base64 holds no `%`. Two reasons against it:
-it wraps the ResponseWriter of every request through the router, also when
-only request rewrites are configured, and that wrapper implements neither
-`http.Flusher` nor `http.Hijacker`, so streaming and websockets on the same
-router lose them. And the rewrite only escapes what breaks today - a traefik
-release that keeps the PEM markers in the header would bring the spaces back,
-while encoding the value is the inverse of what core does with it whatever it
-contains.
+Core 2.20.0 and later reads that header the way Traefik writes it, the chain
+of an intermediate CA included, so nothing rewrites the header anymore. The
+`certheaderencode` plugin that 2.19.0 loaded into traefik for exactly that -
+core used to URL-decode the header before decoding the base64, so Traefik's
+plain base64 failed with `Illegal base64 character 20` - is gone, and with it
+the `HelmChartConfig` that carried its source. The role still removes the
+leftovers of a 2.19.0 installation in `tasks/traefik-cleanup.yml`, after the
+helm upgrade has rewritten the Ingress annotation that referred to them;
+removing the `HelmChartConfig` rolls the traefik daemonset once. A
+consequence of the unconditional cleanup: this version of the role pairs with
+ILM 2.20.0 and later, installing an older chart with it leaves certificate
+login broken.
 
 The role also carries the trusted certificates of the chart over to
 `global.trusted.certificates`, which is what mounts them into the pods of the
