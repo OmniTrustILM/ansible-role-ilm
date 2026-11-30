@@ -39,12 +39,35 @@
       tags:
         - ilm_secret
 
+    # Every component is handed the database password and builds something
+    # different out of it - PgBouncer a userlist, the auth service a
+    # "Key=Value;" connection string, the connectors written in Go a
+    # "key=value key=value" one, Spring and Quarkus expand ${} - and none of
+    # them escapes it. A quote, a backslash, a semicolon, a space or a $
+    # leaves some pod unable to log in and the install below sitting out its
+    # timeout; Ansible up to 2.18 on top of that hands a value starting with
+    # [ or { to PostgreSQL reformatted as a list. The characters accepted here
+    # were installed and found working with all components. ilm-tui refuses
+    # the others as well, this is for a file edited by hand.
+    - name: Verify the database password
+      ansible.builtin.assert:
+        that:
+          - "postgres.password | string is match('^[A-Za-z0-9!#%&()*+,./:<=>?@^_|~-]+$')"
+        fail_msg: >-
+          The database password in /etc/ilm-ansible/vars/database.yml can only
+          consist of letters, digits and !#%&()*+,-./:<=>?@^_|~ - the
+          components of ILM are not able to log in with anything else. Change
+          it in the Database screen of ilm-tui.
+      when: postgres.password is defined
+      tags:
+        - ilm_database
+
     # The email notification provider is started by spring boot with
     # 'spring.mail.test-connection: true', so it connects to the mail server
     # and authenticates while its context comes up, and its image has no
     # default for SMTP_HOST. Settings that are missing or wrong therefore kill
     # the container instead of degrading a feature: the pod ends in
-    # CrashLoopBackOff and the install below sits out its 20 minute timeout
+    # CrashLoopBackOff and the install below sits out its 45 minute timeout
     # before reporting something that never mentions mail. The two tasks below
     # do the same exchange first.
     - name: Verify the mail server settings
@@ -134,7 +157,6 @@
       # only runs when the include itself matches the tag.
       tags:
         - ilm_traefik
-        - ilm_traefik_plugin
         - ilm_traefik_ingress
 
     # in case invalid credentials this fails
@@ -157,9 +179,12 @@
       ansible.builtin.shell:
         cmd: >
           /var/lib/rancher/rke2/bin/kubectl create secret -n {{ app_namespace }}
-          docker-registry {{ docker.secret }} --docker-server={{ docker.server }}
-          --docker-username={{ docker.username }} --docker-password={{ docker.password }}
-          --docker-email={{ docker.email }} --dry-run='client' -o yaml > /root/install/docker-secret.yaml
+          docker-registry {{ docker.secret | quote }}
+          --docker-server={{ docker.server | quote }}
+          --docker-username={{ docker.username | string | quote }}
+          --docker-password={{ docker.password | string | quote }}
+          --docker-email={{ docker.email | quote }}
+          --dry-run='client' -o yaml > /root/install/docker-secret.yaml
       changed_when: false
       when: (docker.username is defined) and (docker.password is defined)
       tags:
@@ -240,7 +265,10 @@
 
     - name: Install
       kubernetes.core.helm:
-        timeout: 20m
+        # Core 2.20.0 migrates the discovery_certificate table while it
+        # starts, which takes half an hour on a large installation - the
+        # upstream upgrade notes ask for more than 35 minutes here.
+        timeout: 45m
         release_namespace: "{{ app_namespace }}"
         release_name: "{{ app_release_name }}"
         chart_ref: "oci://{{ docker.server }}/ilm-helm/ilm"
@@ -249,6 +277,17 @@
         values_files: "{{ values_files }}"
       tags:
         - ilm_install
+
+    # Runs after the install above on purpose: the upgrade rewrites the
+    # Ingress annotation first, only then is it safe to delete what the
+    # annotation used to point at. See the comments in the file.
+    - name: Remove the traefik plugin of 2.19.0
+      ansible.builtin.include_tasks:
+        file: traefik-cleanup.yml
+      when: ilm_ingress_class == 'traefik'
+      tags:
+        - ilm_traefik
+        - ilm_traefik_cleanup
 
     - name: Install the cbom repository
       ansible.builtin.include_tasks:
@@ -271,3 +310,25 @@
         - not (ilm.cbomRepository | default(false))
       tags:
         - ilm_cbom
+
+    - name: Install the pkcs11 cryptography provider
+      ansible.builtin.include_tasks:
+        file: pkcs11-cryptography-provider.yml
+      when: ilm.pkcs11CryptographyProvider | default(false)
+      tags:
+        - ilm_pkcs11
+
+    # Switching the component off removes the release, like unticking any
+    # other component. The tokens of the bundled SoftHSM sidecar live in an
+    # emptyDir and go with the pod - anything that matters is on the HSMs the
+    # sidecars talk to, not in the cluster.
+    - name: Remove the pkcs11 cryptography provider
+      kubernetes.core.helm:
+        release_namespace: "{{ app_namespace }}"
+        release_name: "{{ ilm_pkcs11_release_name }}"
+        state: absent
+      when:
+        - not ansible_check_mode
+        - not (ilm.pkcs11CryptographyProvider | default(false))
+      tags:
+        - ilm_pkcs11

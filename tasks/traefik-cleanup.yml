@@ -1,0 +1,75 @@
+---
+# Leftovers of the certheaderencode plugin that 2.19.0 loaded into traefik.
+# Core 2.20.0 reads the header the way traefik writes it, so the plugin is
+# gone - but nothing on a machine that ran 2.19.0 removes what was applied
+# back then: the middleware and the HelmChartConfig were created with
+# state: present and are not tracked by any release of ours.
+#
+# These tasks run after the helm upgrade on purpose. The upgrade rewrites the
+# router.middlewares annotation of the Ingress first, so when the middleware
+# is deleted below no router refers to it anymore - deleting it earlier would
+# have traefik answer every request of the still-running release with
+# "middleware does not exist". On a machine that never had the plugin all of
+# this finds nothing to do.
+- name: Remove the cert-header-encode middleware of 2.19.0
+  kubernetes.core.k8s:
+    state: absent
+    api_version: traefik.io/v1alpha1
+    kind: Middleware
+    namespace: "{{ app_namespace }}"
+    name: cert-header-encode
+  when: not ansible_check_mode
+  tags:
+    - ilm_traefik
+    - ilm_traefik_cleanup
+
+# Deleting the HelmChartConfig makes the helm-controller of RKE2 upgrade
+# rke2-traefik back to its stock values: the --experimental.localPlugins
+# argument goes away and the daemonset rolls once, a short gap on the single
+# node. The ConfigMap with the plugin source is garbage-collected with the
+# chart values that created it.
+- name: Remove the traefik plugin configuration of 2.19.0
+  kubernetes.core.k8s:
+    state: absent
+    api_version: helm.cattle.io/v1
+    kind: HelmChartConfig
+    namespace: kube-system
+    name: rke2-traefik
+  when: not ansible_check_mode
+  tags:
+    - ilm_traefik
+    - ilm_traefik_cleanup
+
+# The middleware above is gone, so a traefik that still runs with the plugin
+# is fine - but the play must not end while the daemonset is mid-roll, the
+# next thing an operator does is use the web interface. Settles immediately
+# when there never was a plugin.
+- name: Wait until traefik runs without the plugin
+  kubernetes.core.k8s_info:
+    kind: DaemonSet
+    namespace: kube-system
+    name: rke2-traefik
+  register: traefik_daemonset
+  until: >-
+    (traefik_daemonset.resources | length > 0)
+    and (traefik_daemonset.resources[0].spec.template.spec.containers[0].args | default([])
+         | select('match', '^--experimental.localPlugins') | length == 0)
+    and (traefik_daemonset.resources[0].status.desiredNumberScheduled | default(0) > 0)
+    and (traefik_daemonset.resources[0].status.numberReady | default(0)
+         == traefik_daemonset.resources[0].status.desiredNumberScheduled)
+    and (traefik_daemonset.resources[0].status.updatedNumberScheduled | default(0)
+         == traefik_daemonset.resources[0].status.desiredNumberScheduled)
+  retries: 60
+  delay: 10
+  when: not ansible_check_mode
+  tags:
+    - ilm_traefik
+    - ilm_traefik_cleanup
+
+- name: Remove the stale plugin file of 2.19.0
+  ansible.builtin.file:
+    path: /root/install/traefik-plugin.yaml
+    state: absent
+  tags:
+    - ilm_traefik
+    - ilm_traefik_cleanup

@@ -21,12 +21,13 @@ ilm_private_components:
   - cryptosenseDiscoveryProvider
   - externalAuthorityProvider
   - otpkiConnector
+  - pkcs11CryptographyProvider
   - timestampFormattingConnector
 
 # Whether the mail server of vars/email.yml is contacted before helm runs.
 # The email notification provider starts with spring.mail.test-connection, so
 # it connects and authenticates while its context comes up and dies when that
-# fails - a wrong host or password ends in CrashLoopBackOff and a 20 minute
+# fails - a wrong host or password ends in CrashLoopBackOff and a 45 minute
 # helm timeout that says nothing about mail. Set this to false to install
 # anyway, e.g. while the mail server is down; the settings are still checked
 # for being present.
@@ -40,7 +41,7 @@ ilm_smtp_check_timeout: 10
 # Everything else on the appliance is rebuilt from the database, this one is
 # rebuilt from that directory, see the README.
 ilm_cbom_release_name: cbom-repository
-ilm_cbom_repository_version: "1.1.0"
+ilm_cbom_repository_version: "1.2.0"
 ilm_cbom_data_dir: /var/lib/ilm/cbom-repo
 # The uid the minio container runs as, it has to own the directory above.
 ilm_cbom_data_owner: "1000"
@@ -51,19 +52,18 @@ ilm_cbom_bucket: cbom-repo
 ilm_cbom_console: false
 
 # Which ingress controller serves ILM. 'traefik' is what RKE2 deploys by
-# default since v1.36 and needs the middlewares and the plugin of traefik.yml
-# to get client certificate login working. 'nginx' is what the chart is
-# written for, it needs none of that - the annotations the chart sets are
-# already the ingress-nginx ones.
+# default since v1.36 and needs the resources of traefik-ingress.yaml to get
+# client certificate login working. 'nginx' is what the chart is written for,
+# it needs none of that - the annotations the chart sets are already the
+# ingress-nginx ones.
 ilm_ingress_class: traefik
 
-# The traefik plugin that percent-encodes the client certificate header. It is
-# loaded as a local plugin, so nothing is ever fetched from the module path -
-# it only names the plugin and the directory the source is mounted into, and
-# points at the repository the source in files/certheaderencode lives in.
-#
-# The last element of the module path has to stay equal to the name of the Go
-# package, traefik resolves the plugin as <last element>.New and refuses to
-# load it with "undefined: <last element>" when the two differ.
-ilm_traefik_plugin_name: certheaderencode
-ilm_traefik_plugin_module: github.com/OmniTrustILM/ansible-role-ilm/certheaderencode
+# The PKCS#11 cryptography provider, installed as a release of its own when
+# ilm.pkcs11CryptographyProvider is set - like the CBOM repository it is not
+# a part of the ilm chart. The chart runs the connector with one proxy
+# sidecar per HSM; its defaults bring only the bundled SoftHSM for testing,
+# vendor HSMs are added through /home/<user>/pkcs11-values.custom.yaml. The
+# connector is not registered by the platform on its own: after the install,
+# register its URL in the web interface as a Cryptography Provider, v2 tab.
+ilm_pkcs11_release_name: pkcs11-cryptography-provider
+ilm_pkcs11_cryptography_provider_version: "1.0.0"

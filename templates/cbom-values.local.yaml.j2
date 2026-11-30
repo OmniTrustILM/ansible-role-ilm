@@ -25,10 +25,10 @@ global:
 {% endif %}
 {% if proxy is defined %}
 {% if proxy.http is defined %}
-  httpProxy: {{ proxy.http }}
+  httpProxy: {{ proxy.http | string | to_json }}
 {% endif %}
 {% if proxy.https is defined %}
-  httpsProxy: {{ proxy.https }}
+  httpsProxy: {{ proxy.https | string | to_json }}
 {% endif %}
 {% if proxy.dont_use_for is defined %}
   noProxy: "{{ proxy.dont_use_for | join(', ') }}"
