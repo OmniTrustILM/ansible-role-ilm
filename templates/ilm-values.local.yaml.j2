@@ -56,23 +56,25 @@ global:
   imagePullSecrets:
     - name: "{{ docker.secret }}"
 {% endif %}
+  # What somebody typed is written as a JSON string, which YAML reads as it
+  # stands - pasted between quotes, a " or \ of a password breaks this file.
   database:
     host: "{{ ansible_default_ipv4.address }}"
 {% if postgres.database is defined %}
-    name: "{{ postgres.database }}"
+    name: {{ postgres.database | string | to_json }}
 {% endif %}
 {% if postgres.username is defined %}
-    username: "{{ postgres.username }}"
+    username: {{ postgres.username | string | to_json }}
 {% endif %}
 {% if postgres.password is defined %}
-    password: "{{ postgres.password }}"
+    password: {{ postgres.password | string | to_json }}
 {% endif %}
 {% if proxy is defined %}
 {% if proxy.http is defined %}
-  httpProxy: {{ proxy.http }}
+  httpProxy: {{ proxy.http | string | to_json }}
 {% endif %}
 {% if proxy.https is defined %}
-  httpsProxy: {{ proxy.https }}
+  httpsProxy: {{ proxy.https | string | to_json }}
 {% endif %}
 {% if proxy.dont_use_for is defined %}
   noProxy: "{{ proxy.dont_use_for | join(', ') }}"
@@ -262,7 +264,7 @@ emailNotificationProvider:
 {{ wait_for_database() | indent(2, True) }}
   smtp:
 {% if smtp_host is defined %}
-    host: {{ smtp_host }}
+    host: {{ smtp_host | string | to_json }}
 {% endif %}
 {% if smtp_port is defined %}
     port: {{ smtp_port }}
@@ -272,9 +274,9 @@ emailNotificationProvider:
 {% endif %}
 {% if smtp_username is defined %}
     auth: true
-    username: {{ smtp_username }}
+    username: {{ smtp_username | string | to_json }}
 {% if smtp_password  is defined %}
-    password: {{ smtp_password }}
+    password: {{ smtp_password | string | to_json }}
 {% endif %}
 {% else %}
     auth: false

@@ -39,6 +39,29 @@
       tags:
         - ilm_secret
 
+    # Every component is handed the database password and builds something
+    # different out of it - PgBouncer a userlist, the auth service a
+    # "Key=Value;" connection string, the connectors written in Go a
+    # "key=value key=value" one, Spring and Quarkus expand ${} - and none of
+    # them escapes it. A quote, a backslash, a semicolon, a space or a $
+    # leaves some pod unable to log in and the install below sitting out its
+    # timeout; Ansible up to 2.18 on top of that hands a value starting with
+    # [ or { to PostgreSQL reformatted as a list. The characters accepted here
+    # were installed and found working with all components. ilm-tui refuses
+    # the others as well, this is for a file edited by hand.
+    - name: Verify the database password
+      ansible.builtin.assert:
+        that:
+          - "postgres.password | string is match('^[A-Za-z0-9!#%&()*+,./:<=>?@^_|~-]+$')"
+        fail_msg: >-
+          The database password in /etc/ilm-ansible/vars/database.yml can only
+          consist of letters, digits and !#%&()*+,-./:<=>?@^_|~ - the
+          components of ILM are not able to log in with anything else. Change
+          it in the Database screen of ilm-tui.
+      when: postgres.password is defined
+      tags:
+        - ilm_database
+
     # The email notification provider is started by spring boot with
     # 'spring.mail.test-connection: true', so it connects to the mail server
     # and authenticates while its context comes up, and its image has no
@@ -156,9 +179,12 @@
       ansible.builtin.shell:
         cmd: >
           /var/lib/rancher/rke2/bin/kubectl create secret -n {{ app_namespace }}
-          docker-registry {{ docker.secret }} --docker-server={{ docker.server }}
-          --docker-username={{ docker.username }} --docker-password={{ docker.password }}
-          --docker-email={{ docker.email }} --dry-run='client' -o yaml > /root/install/docker-secret.yaml
+          docker-registry {{ docker.secret | quote }}
+          --docker-server={{ docker.server | quote }}
+          --docker-username={{ docker.username | string | quote }}
+          --docker-password={{ docker.password | string | quote }}
+          --docker-email={{ docker.email | quote }}
+          --dry-run='client' -o yaml > /root/install/docker-secret.yaml
       changed_when: false
       when: (docker.username is defined) and (docker.password is defined)
       tags:
